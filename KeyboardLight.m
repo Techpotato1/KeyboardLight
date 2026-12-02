@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/CALayer.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/hidsystem/ev_keymap.h>
 #import <dlfcn.h>
@@ -15,6 +16,84 @@
 static CFMachPortRef eventTap;
 static id<KeyboardBacklight> backlight;
 static NSNumber *keyboardID;
+
+// Runs on the main thread along with the backlight adjustment.
+static void showBrightness(float brightness) {
+    static NSPanel *panel;
+    static NSTextField *label;
+    static NSProgressIndicator *bar;
+    static NSTimer *hideTimer;
+    static NSUInteger updateCount;
+
+    NSScreen *screen = NSScreen.mainScreen;
+    if (!screen) return;
+
+    const CGFloat width = 224;
+    const CGFloat height = 72;
+    if (!panel) {
+        NSRect bounds = NSMakeRect(0, 0, width, height);
+        panel = [[NSPanel alloc] initWithContentRect:bounds
+                                           styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                             backing:NSBackingStoreBuffered defer:NO];
+        panel.level = NSStatusWindowLevel;
+        panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
+                                   NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                   NSWindowCollectionBehaviorIgnoresCycle;
+        panel.hidesOnDeactivate = NO;
+        panel.ignoresMouseEvents = YES;
+        panel.opaque = NO;
+        panel.backgroundColor = NSColor.clearColor;
+        panel.hasShadow = YES;
+
+        NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:bounds];
+        background.material = NSVisualEffectMaterialHUDWindow;
+        background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        background.state = NSVisualEffectStateActive;
+        background.wantsLayer = YES;
+        background.layer.cornerRadius = 14;
+        background.layer.masksToBounds = YES;
+        panel.contentView = background;
+
+        label = [NSTextField labelWithString:@""];
+        label.frame = NSMakeRect(16, 38, width - 32, 20);
+        label.alignment = NSTextAlignmentCenter;
+        label.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+        [background addSubview:label];
+
+        bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 17, width - 40, 12)];
+        bar.style = NSProgressIndicatorStyleBar;
+        bar.controlSize = NSControlSizeSmall;
+        bar.indeterminate = NO;
+        bar.minValue = 0;
+        bar.maxValue = 100;
+        [bar setAccessibilityLabel:@"Keyboard brightness"];
+        [background addSubview:bar];
+    }
+
+    double percent = 100.0 * fminf(1.0f, fmaxf(0.0f, brightness));
+    label.stringValue = [NSString stringWithFormat:@"Keyboard Light  %ld%%", lround(percent)];
+    bar.doubleValue = percent;
+    NSRect area = screen.visibleFrame;
+    [panel setFrameOrigin:NSMakePoint(round(NSMidX(area) - width / 2), NSMinY(area) + 64)];
+
+    NSUInteger currentUpdate = ++updateCount;
+    [hideTimer invalidate];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *animation) {
+        animation.duration = 0;
+        panel.animator.alphaValue = 1;
+    } completionHandler:nil];
+    [panel orderFrontRegardless];
+
+    hideTimer = [NSTimer timerWithTimeInterval:0.9 repeats:NO block:^(NSTimer *timer) {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *animation) {
+            animation.duration = 0.18;
+            panel.animator.alphaValue = 0;
+        } completionHandler:^{
+            if (currentUpdate == updateCount) [panel orderOut:nil];
+        }];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:hideTimer forMode:NSRunLoopCommonModes];
+}
 
 static CGEventRef handleMediaKey(CGEventTapProxy proxy, CGEventType type,
                                  CGEventRef event, void *context) {
@@ -52,7 +131,10 @@ static CGEventRef handleMediaKey(CGEventTapProxy proxy, CGEventType type,
                 float current = [backlight brightnessForKeyboard:keyboard];
                 if (isfinite(current)) {
                     float next = fminf(1.0f, fmaxf(0.0f, current + increment));
-                    [backlight setBrightness:next forKeyboard:keyboard];
+                    if (next == current || [backlight setBrightness:next forKeyboard:keyboard]) {
+                        float applied = [backlight brightnessForKeyboard:keyboard];
+                        showBrightness(isfinite(applied) ? applied : next);
+                    }
                 }
             });
         }
