@@ -20,16 +20,16 @@ static NSNumber *keyboardID;
 // Runs on the main thread along with the backlight adjustment.
 static void showBrightness(float brightness) {
     static NSPanel *panel;
-    static NSTextField *label;
-    static NSProgressIndicator *bar;
+    static NSMutableArray<NSView *> *segments;
     static NSTimer *hideTimer;
     static NSUInteger updateCount;
 
     NSScreen *screen = NSScreen.mainScreen;
     if (!screen) return;
 
-    const CGFloat width = 224;
-    const CGFloat height = 72;
+    const CGFloat width = 164;
+    const CGFloat height = 116;
+    const NSInteger segmentCount = 16;
     if (!panel) {
         NSRect bounds = NSMakeRect(0, 0, width, height);
         panel = [[NSPanel alloc] initWithContentRect:bounds
@@ -50,39 +50,49 @@ static void showBrightness(float brightness) {
         background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         background.state = NSVisualEffectStateActive;
         background.wantsLayer = YES;
-        background.layer.cornerRadius = 14;
+        background.layer.cornerRadius = 20;
         background.layer.masksToBounds = YES;
         panel.contentView = background;
 
-        label = [NSTextField labelWithString:@""];
-        label.frame = NSMakeRect(16, 38, width - 32, 20);
-        label.alignment = NSTextAlignmentCenter;
-        label.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
-        [background addSubview:label];
+        NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(42, 38, 80, 60)];
+        icon.image = [[NSImage imageWithSystemSymbolName:@"keyboard"
+                               accessibilityDescription:@"Keyboard brightness"]
+                      imageWithSymbolConfiguration:[NSImageSymbolConfiguration
+                          configurationWithPointSize:45 weight:NSFontWeightRegular]];
+        icon.contentTintColor = NSColor.labelColor;
+        [background addSubview:icon];
 
-        bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 17, width - 40, 12)];
-        bar.style = NSProgressIndicatorStyleBar;
-        bar.controlSize = NSControlSizeSmall;
-        bar.indeterminate = NO;
-        bar.minValue = 0;
-        bar.maxValue = 100;
-        [bar setAccessibilityLabel:@"Keyboard brightness"];
-        [background addSubview:bar];
+        segments = [NSMutableArray arrayWithCapacity:segmentCount];
+        for (NSInteger index = 0; index < segmentCount; index++) {
+            NSView *segment = [[NSView alloc] initWithFrame:NSMakeRect(19 + index * 8, 21, 6, 7)];
+            segment.wantsLayer = YES;
+            segment.layer.cornerRadius = 1.5;
+            [background addSubview:segment];
+            [segments addObject:segment];
+        }
     }
 
-    double percent = 100.0 * fminf(1.0f, fmaxf(0.0f, brightness));
-    label.stringValue = [NSString stringWithFormat:@"Keyboard Light  %ld%%", lround(percent)];
-    bar.doubleValue = percent;
+    NSInteger filled = lround(segmentCount * brightness);
+    NSColor *onColor = NSColor.labelColor;
+    NSColor *offColor = NSColor.quaternaryLabelColor;
+    for (NSInteger index = 0; index < segmentCount; index++) {
+        segments[index].layer.backgroundColor = (index < filled ? onColor : offColor).CGColor;
+    }
+    [panel.contentView setAccessibilityLabel:
+        [NSString stringWithFormat:@"Keyboard brightness %ld percent", lround(100 * brightness)]];
     NSRect area = screen.visibleFrame;
-    [panel setFrameOrigin:NSMakePoint(round(NSMidX(area) - width / 2), NSMinY(area) + 64)];
+    NSPoint origin = NSMakePoint(round(NSMidX(area) - width / 2), NSMinY(area) + 64);
+    if (!NSEqualPoints(panel.frame.origin, origin)) [panel setFrameOrigin:origin];
 
     NSUInteger currentUpdate = ++updateCount;
     [hideTimer invalidate];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *animation) {
-        animation.duration = 0;
-        panel.animator.alphaValue = 1;
-    } completionHandler:nil];
-    [panel orderFrontRegardless];
+    if (panel.alphaValue < 1) {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *animation) {
+            animation.duration = 0;
+            panel.animator.alphaValue = 1;
+        } completionHandler:nil];
+    }
+    if (!panel.visible) [panel orderFrontRegardless];
 
     hideTimer = [NSTimer timerWithTimeInterval:0.9 repeats:NO block:^(NSTimer *timer) {
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *animation) {
@@ -128,12 +138,19 @@ static CGEventRef handleMediaKey(CGEventTapProxy proxy, CGEventType type,
             float increment = index ? 1.0f / 16.0f : -1.0f / 16.0f;
             dispatch_async(dispatch_get_main_queue(), ^{
                 uint64_t keyboard = keyboardID.unsignedLongLongValue;
-                float current = [backlight brightnessForKeyboard:keyboard];
+                static float lastBrightness;
+                static NSTimeInterval lastAdjustment;
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                float current = lastAdjustment > 0 && now - lastAdjustment < 0.35
+                    ? lastBrightness : [backlight brightnessForKeyboard:keyboard];
                 if (isfinite(current)) {
                     float next = fminf(1.0f, fmaxf(0.0f, current + increment));
                     if (next == current || [backlight setBrightness:next forKeyboard:keyboard]) {
-                        float applied = [backlight brightnessForKeyboard:keyboard];
-                        showBrightness(isfinite(applied) ? applied : next);
+                        lastBrightness = next;
+                        lastAdjustment = now;
+                        showBrightness(next);
+                    } else {
+                        lastAdjustment = 0;
                     }
                 }
             });
