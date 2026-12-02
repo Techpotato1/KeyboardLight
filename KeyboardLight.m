@@ -17,9 +17,48 @@ static CFMachPortRef eventTap;
 static id<KeyboardBacklight> backlight;
 static NSNumber *keyboardID;
 
+@interface KeyboardBacklightIcon : NSView
+@property (nonatomic) CGFloat intensity;
+@end
+
+@implementation KeyboardBacklightIcon
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor *ink = NSColor.labelColor;
+    [ink setStroke];
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(7, 5, 66, 35)
+                                                           xRadius:7 yRadius:7];
+    outline.lineWidth = 2;
+    [outline stroke];
+
+    // Keycaps and the rays above them brighten with the actual backlight setting.
+    [[ink colorWithAlphaComponent:0.24 + 0.76 * self.intensity] setFill];
+    for (NSInteger row = 0; row < 2; row++) {
+        for (NSInteger column = 0; column < 7; column++) {
+            NSRect key = NSMakeRect(14 + 8 * column, 22 + 8 * row, 4, 4);
+            [[NSBezierPath bezierPathWithRoundedRect:key xRadius:1 yRadius:1] fill];
+        }
+    }
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(25, 13, 30, 4)
+                                    xRadius:1 yRadius:1] fill];
+
+    [[ink colorWithAlphaComponent:self.intensity] setStroke];
+    NSBezierPath *rays = [NSBezierPath bezierPath];
+    rays.lineWidth = 2;
+    rays.lineCapStyle = NSLineCapStyleRound;
+    [rays moveToPoint:NSMakePoint(40, 46)];
+    [rays lineToPoint:NSMakePoint(40, 54)];
+    [rays moveToPoint:NSMakePoint(31, 45)];
+    [rays lineToPoint:NSMakePoint(27, 51)];
+    [rays moveToPoint:NSMakePoint(49, 45)];
+    [rays lineToPoint:NSMakePoint(53, 51)];
+    [rays stroke];
+}
+@end
+
 // Runs on the main thread along with the backlight adjustment.
 static void showBrightness(float brightness) {
     static NSPanel *panel;
+    static KeyboardBacklightIcon *icon;
     static NSMutableArray<NSView *> *segments;
     static NSTimer *hideTimer;
     static NSUInteger updateCount;
@@ -54,12 +93,7 @@ static void showBrightness(float brightness) {
         background.layer.masksToBounds = YES;
         panel.contentView = background;
 
-        NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(42, 38, 80, 60)];
-        icon.image = [[NSImage imageWithSystemSymbolName:@"keyboard"
-                               accessibilityDescription:@"Keyboard brightness"]
-                      imageWithSymbolConfiguration:[NSImageSymbolConfiguration
-                          configurationWithPointSize:45 weight:NSFontWeightRegular]];
-        icon.contentTintColor = NSColor.labelColor;
+        icon = [[KeyboardBacklightIcon alloc] initWithFrame:NSMakeRect(42, 38, 80, 60)];
         [background addSubview:icon];
 
         segments = [NSMutableArray arrayWithCapacity:segmentCount];
@@ -72,6 +106,8 @@ static void showBrightness(float brightness) {
         }
     }
 
+    icon.intensity = brightness;
+    icon.needsDisplay = YES;
     NSInteger filled = lround(segmentCount * brightness);
     NSColor *onColor = NSColor.labelColor;
     NSColor *offColor = NSColor.quaternaryLabelColor;
